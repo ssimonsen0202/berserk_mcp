@@ -149,6 +149,14 @@ class LaneRunTest(unittest.TestCase):
         self.assertEqual(report["not_applicable"], [])
         self.assertEqual(len(report["rows"]), 29)
 
+    def test_request_query_cases_are_routed_to_request_query(self):
+        for name, count in (("router_cases_confusable.jsonl", 4), ("router_cases_extended.jsonl", 4)):
+            result, out = self._invoke("all", HERE / name)
+            self.assertEqual(result.returncode, 0, result.stderr[-1000:])
+            rows = [row for row in json.loads(out.read_text())["rows"] if row["expect"] == "request_query"]
+            self.assertEqual(len(rows), count)
+            self.assertEqual([row["id"] for row in rows if not row["tool_ok"]], [])
+
 
 if __name__ == "__main__":
     unittest.main()

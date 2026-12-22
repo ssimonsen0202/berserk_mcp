@@ -346,6 +346,10 @@ def call_anthropic_multi_turn(api_key, model, system, prior_messages, tools, too
 # its own trivially-simple callable -- this is a pure structural refactor
 # of the original if/elif chain, entry order and semantics unchanged.
 _MOCK_ROUTES = [
+    (
+        lambda p, host, cc: "question" in p and any(w in p for w in ("queue", "record that", "hand the")),
+        lambda p, host, cc: "request_query",
+    ),
     (lambda p, host, cc: "exact phrase" in p or "exact log" in p or "exact term" in p, lambda p, host, cc: "search"),
     (lambda p, host, cc: "show" in p and "log" in p and "service" in p, lambda p, host, cc: "logs_for_service"),
     (

@@ -830,7 +830,7 @@ def build_mgmt_tools(*, TABLE, MAX_INTERPOLATED_NAME_CHARS, MAX_SEARCH_TERM_CHAR
         },
         {
             "name": "request_discovery",
-            "description": "Queue a newly-added service or metric for author-lane integration. Validates the source is currently visible in Berserk, then records a job for the discovery worker to drain. Use when a user says 'I added / connected / started shipping SOURCE'. For a question about data that already exists and that no tool answers, use request_query instead.",
+            "description": "Onboard a new source: register a newly-added service or metric, called by its name, for author-lane integration. Validates the source is currently visible in Berserk, then records a job for the discovery worker to drain. Use when a user says 'I added / connected / started shipping SOURCE'. For a question about data that already exists and that no tool answers, use request_query instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -852,7 +852,7 @@ def build_mgmt_tools(*, TABLE, MAX_INTERPOLATED_NAME_CHARS, MAX_SEARCH_TERM_CHAR
         },
         {
             "name": "request_query",
-            "description": "Queue a QUESTION about data Berserk already holds that no fixed or saved tool answers, so a verified query can be written for it later. Nothing is answered now: tell the user it is queued. Use only after the fixed tools and find_tool found nothing that fits. Not for onboarding a new service or metric: that is request_discovery. Replies: queued, already queued, already answered (names a saved tool), or could not be answered.",
+            "description": "Queue a QUESTION about data Berserk already holds that no fixed or saved tool answers, so a verified query can be written for it later. Nothing is answered now: tell the user it is queued. Use only after the fixed tools and find_tool found nothing that fits. Not for onboarding: that is request_discovery. Replies: queued, already queued, already answered (names a saved tool), or could not be answered.",
             "inputSchema": {
                 "type": "object",
                 "properties": dict(

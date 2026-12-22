@@ -508,8 +508,9 @@ class ToolSurfaceTest(_Base):
     def test_request_query_has_title_and_write_local_annotation(self):
         requests_module()
         self.assertEqual(bm.TITLES["request_query"], "Request Query")
-        self.assertEqual(bm.annotations_for("request_query"), bm._WRITE_LOCAL)
-        self.assertEqual(bm.annotations_for("request_query")["openWorldHint"], False)
+        # Not idempotent: a failed question queues again after the negative-cache period.
+        self.assertEqual(bm.annotations_for("request_query"), {**bm._WRITE_LOCAL, "idempotentHint": False})
+        self.assertEqual(bm.annotations_for("request_discovery"), bm._WRITE_LOCAL)
 
     def test_schema_declares_the_spec_arguments(self):
         requests_module()
@@ -791,10 +792,11 @@ class StoreProbeTest(_Base):
         self.assertEqual(r.submit(self.clean("distinct question number 902 here"), "sre")[0], "unavailable")
         self.assertEqual(r.claim(1), [])
 
-    def test_normalise_question_is_nfkc_lowercase_and_drops_punctuation(self):
+    def test_normalise_question_is_nfkc_lowercase_and_drops_end_punctuation(self):
         r = requests_module()
         self.assertEqual(r.normalise_question("  Which   HOSTS\tare hot?! "), "which hosts are hot")
         self.assertEqual(r.normalise_question("Ｈot hosts？"), "hot hosts")
+        self.assertEqual(r.normalise_question("errors > 5, then != 3?"), "errors > 5, then != 3")
 
     def test_concurrent_requests_do_not_lose_updates(self):
         r = requests_module()
@@ -807,6 +809,129 @@ class StoreProbeTest(_Base):
             t.join()
         data = self.stored()
         self.assertEqual((len(data["requests"]), len(data["admissions"])), (20, 20))
+
+
+class ReviewFindingsTest(_Base):
+    """Defects found by the review of PR 114 (2026-12-22)."""
+
+    UNAVAILABLE = "Requests cannot be accepted right now; the operator has been told."
+
+    def assert_two_requests(self, first, second):
+        requests_module()
+        self.assertTrue(self.ask(**first)[0].startswith("Queued ("), first)
+        text, _ = self.ask(**second)
+        self.assertTrue(text.startswith("Queued ("), (second, text))
+
+    def test_questions_that_differ_in_a_symbol_or_letter_are_different_requests(self):
+        pairs = (
+            ("which hosts have errors > 500 today", "which hosts have errors < 500 today"),
+            ("which hosts have code != 500 today", "which hosts have code = 500 today"),
+            ("which jobs changed by +10 today", "which jobs changed by -10 today"),
+            ("which disks are over 5%", "which disks are over 5"),
+            ("which jobs took over 1.5 seconds", "which jobs took over 15 seconds"),
+            ("what happened at 10:30 on this host", "what happened at 1030 on this host"),
+            ("hvor mange kørte jobs i dag", "hvor mange krte jobs i dag"),
+        )
+        for a, b in pairs:
+            with self.subTest(a=a):
+                self.requests_file.unlink(missing_ok=True)
+                self.assert_two_requests({"question": a}, {"question": b})
+
+    def test_question_in_a_non_latin_script_is_accepted(self):
+        requests_module()
+        self.assertTrue(self.ask("какие хосты перегружены сейчас")[0].startswith("Queued ("))
+
+    def test_same_question_about_another_service_is_a_different_request(self):
+        q = "which endpoints are slowest right now"
+        self.assert_two_requests({"question": q, "service": "checkout"}, {"question": q, "service": "billing"})
+        self.assertEqual([it["service"] for it in self.stored()["requests"]], ["checkout", "billing"])
+        self.assertTrue(self.ask(q, service="billing")[0].startswith("Already queued ("))
+        self.assertTrue(self.ask(q)[0].startswith("Queued ("))
+
+    def test_lock_timeout_and_write_failure_are_refused_not_raised(self):
+        r = requests_module()
+        for error in (TimeoutError("lock"), PermissionError(13, "denied"), OSError(28, "no space")):
+            for target in ("_FileLock", "_save"):
+                owner = bm_config if target == "_FileLock" else r
+                with self.subTest(error=error, target=target), mock.patch.object(owner, target, side_effect=error):
+                    self.assertEqual(self.ask(), (self.UNAVAILABLE, True))
+        self.assertFalse(self.requests_file.exists())
+
+    @unittest.skipIf(os.name == "nt", "symlinks need a privilege on Windows")
+    def test_dangling_symlink_store_is_refused_and_left_alone(self):
+        requests_module()
+        target = self.dir / "nowhere.json"
+        self.requests_file.symlink_to(target)
+        self.assertEqual(self.ask(), (self.UNAVAILABLE, True))
+        self.assertTrue(self.requests_file.is_symlink())
+        self.assertFalse(target.exists())
+
+    def test_complete_refuses_an_invalid_result_and_keeps_the_claim(self):
+        r = requests_module()
+        self.ask()
+        (job,) = r.claim(1)
+        before = self.requests_file.read_bytes()
+        bad = (
+            None,
+            [],
+            "x",
+            {"queries_saved": [], "extra": object()},
+            {"queries_saved": [], "extra": float("nan")},
+        )
+        for result in bad:
+            with self.subTest(result=result), self.assertRaises(ValueError):
+                r.complete(job["id"], job["claim"], "done", result)
+            self.assertEqual(self.requests_file.read_bytes(), before)
+        self.assertTrue(r.complete(job["id"], job["claim"], "done", {"queries_saved": ["a"], "reason": "ok"}))
+        self.assertTrue(self.ask("another different question here")[0].startswith("Queued ("))
+
+    def test_rate_limit_above_the_admission_log_still_limits(self):
+        r = requests_module()
+        os.environ["BERSERK_MCP_REQUESTS_PER_HOUR"] = "1500"
+        self.assertEqual(r.requests_per_hour(), r.MAX_ADMISSIONS)
+        self.put_store([], [iso(now())] * r.MAX_ADMISSIONS)
+        self.assertEqual(self.ask(), ("Too many requests this hour; try later.", True))
+
+    @staticmethod
+    def router_prompts(tool):
+        cases = []
+        for path in sorted((REPO / "evals").glob("router_cases*.jsonl")):
+            cases += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        prompts = [case["prompt"] for case in cases if case.get("expect_tool") == tool]
+        assert prompts, tool
+        return prompts
+
+    def test_onboarding_questions_rank_request_discovery_above_request_query(self):
+        requests_module()
+        bm.ACTIVE_ROLE = "all"
+        for query in (
+            "new service onboarding",
+            "onboard a new service",
+            "onboard a new metric",
+            "I added a new service",
+            "I started shipping a new source",
+            *self.router_prompts("request_discovery"),
+        ):
+            with self.subTest(query=query):
+                names = [n for n, _ in bm.rank_discovery(query)[0]]
+                self.assertIn("request_discovery", names[:5])
+                if "request_query" in names:
+                    self.assertLess(names.index("request_discovery"), names.index("request_query"))
+
+    def test_visible_requests_reads_under_the_lock_and_never_raises(self):
+        r = requests_module()
+        self.ask()
+        real, taken = bm_config._FileLock, []
+
+        def lock(path):
+            taken.append(Path(path).name)
+            return real(path)
+
+        with mock.patch.object(bm_config, "_FileLock", side_effect=lock):
+            self.assertEqual(len(r.visible_requests()), 1)
+        self.assertEqual(taken, ["query_requests.json"])
+        with mock.patch.object(bm_config, "_FileLock", side_effect=TimeoutError("lock")):
+            self.assertEqual(r.visible_requests(), [])
 
 
 if __name__ == "__main__":

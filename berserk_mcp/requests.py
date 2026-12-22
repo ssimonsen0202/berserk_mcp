@@ -27,6 +27,7 @@ server text and from saved-tool names that `item_visible` accepts.
 """
 
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -42,14 +43,14 @@ import secret_scan
 REQUESTS_FILE_NAME = "query_requests.json"
 STORE_VERSION = 1
 MAX_REQUESTS = 500
-MAX_ADMISSIONS = 1000  # bounded admission log; only the last hour is counted
+MAX_ADMISSIONS = 1000  # bounded admission log, so also the highest hourly limit
 QUESTION_MIN, QUESTION_MAX = 10, 500
 FAILED_KQL_MAX, ERROR_MAX = 2000, 400
 TRIED_MAX = 5
 TRIED_RE = re.compile(r"[a-z0-9_]{1,64}")  # used with fullmatch only
 STALE_CLAIM_SECONDS = 1800  # a claim older than this becomes a failure
 DONE_KEEP_HOURS = 1  # a done entry may be evicted only after this
-_NORM_DROP_RE = re.compile(r"[^a-z0-9 ._-]")
+_END_PUNCTUATION = " ?!.,;:"  # not every punctuation mark: "5%" is not "5"
 _SPACE_RE = re.compile(r"\s+")
 # Unicode categories never allowed in any caller text: control, format
 # (zero-width and bidi), surrogate, private use, unassigned, and the line
@@ -98,20 +99,26 @@ def negative_ttl_hours():
 
 
 def requests_per_hour():
-    return _env_int(os.environ.get("BERSERK_MCP_REQUESTS_PER_HOUR"), 20, 1)
+    """The hourly limit, at most MAX_ADMISSIONS: the log keeps no more charges
+    than that, so a higher limit could never be reached."""
+    return min(_env_int(os.environ.get("BERSERK_MCP_REQUESTS_PER_HOUR"), 20, 1), MAX_ADMISSIONS)
 
 
 def normalise_question(question):
-    """NFKC, lowercase, collapse whitespace, keep [a-z0-9 ._-]. Exact match
-    only (owner decision D11). The normalised form is used for the id and
-    is never stored."""
+    """NFKC, lowercase, collapse whitespace, drop punctuation at the end.
+    Exact match only (owner decision D11): every other character counts,
+    because "> 5" and "< 5" are different questions. The normalised form is
+    used for the id and is never stored."""
     text = unicodedata.normalize("NFKC", str(question)).lower()
-    text = _NORM_DROP_RE.sub("", _SPACE_RE.sub(" ", text))
-    return _SPACE_RE.sub(" ", text).strip()
+    return _SPACE_RE.sub(" ", text).strip().rstrip(_END_PUNCTUATION)
 
 
-def request_id(question_norm, role):
-    return hashlib.sha256((question_norm + "\n" + (role or "")).encode("utf-8")).hexdigest()[:16]
+def request_id(question_norm, role, service=""):
+    """No part can hold a newline, so the parts cannot run together."""
+    key = question_norm + "\n" + (role or "")
+    if service:
+        key += "\n" + service
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
 def active_role():
@@ -166,7 +173,7 @@ def validate_arguments(arguments):
     question = question.strip()
     if not QUESTION_MIN <= len(question) <= QUESTION_MAX:
         return None, f"question must be {QUESTION_MIN} to {QUESTION_MAX} characters."
-    if not normalise_question(question):
+    if not any(ch.isalnum() for ch in question):
         return None, "question has no letters or digits."
     service, err = _optional_str(arguments, "service")
     if err:
@@ -235,7 +242,9 @@ def _ts(value, now):
 def _load(path):
     """The store dict. A missing file is a fresh store; a file that exists
     but is not a valid store raises StoreUnreadable (admissions stop)."""
-    if not path.exists():
+    try:
+        os.lstat(path)  # not exists(): a dangling symlink is not a fresh store
+    except FileNotFoundError:
         return {"version": STORE_VERSION, "requests": [], "admissions": []}
     data = _store.load_json_dict(path, logger=bm_config.log)
     if (
@@ -302,9 +311,17 @@ def submit(clean, role):
     """Queue or answer one request. Returns (state, entry); state is one of
     'queued', 'pending', 'running', 'done', 'failed_recent', 'rate_limited',
     'queue_full', 'unavailable'. Whole read-modify-write under the requests
-    lock. Never call while holding the learned-store lock."""
-    norm = normalise_question(clean["question"])
-    rid = request_id(norm, role)
+    lock. Never call while holding the learned-store lock. A lock timeout or a
+    file error is 'unavailable', never an exception."""
+    try:
+        return _submit(clean, role)
+    except (OSError, _store.StorePathError) as exc:
+        bm_config.log(f"request store: {type(exc).__name__}; request_query refuses new requests")
+        return "unavailable", None
+
+
+def _submit(clean, role):
+    rid = request_id(normalise_question(clean["question"]), role, clean["service"])
     path = requests_path()
     try:
         redacted = {k: _redact(clean[k]) for k in ("question", "failed_kql", "error")}
@@ -398,12 +415,25 @@ def claim(max_jobs):
         return picked
 
 
+def _check_result(result):
+    """Raise ValueError unless `result` is a dict that the store can hold and
+    read back. One bad result would make the whole file unreadable."""
+    if not isinstance(result, dict):
+        raise ValueError("result must be a dict")
+    try:
+        json.dumps(result, allow_nan=False).encode("utf-8")
+    except TypeError:
+        raise ValueError("result is not JSON") from None
+
+
 def complete(rid, claim_token, status, result):
     """Record the outcome of one claimed request. Applied only when the
     stored claim still matches (a stale or reclaimed attempt is dropped).
-    Returns True when applied."""
+    Returns True when applied. A bad status or result raises ValueError and
+    leaves the claim as it is."""
     if status not in ("done",) + FAILED:
         raise ValueError(status)
+    _check_result(result)
     path = requests_path()
     with bm_config._FileLock(path):
         now = _now()
@@ -426,8 +456,10 @@ def complete(rid, claim_token, status, result):
 
 def visible_requests():
     """Requests the active role may see, for discovery_status. Never raises."""
+    path = requests_path()
     try:
-        data = _load(requests_path())
-    except StoreUnreadable:
+        with bm_config._FileLock(path):
+            data = _load(path)
+    except (StoreUnreadable, OSError, _store.StorePathError):
         return []
     return [it for it in data["requests"] if request_visible(it)]

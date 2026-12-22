@@ -46,7 +46,7 @@ Current version: **1.38.0**. This is a bullet-point overview, most recent
 first — full detail for each notable release lives in
 [`docs/releases/`](docs/releases/).
 
-- **v1.38.0** (2026-11-21) — New tool `request_query`. A small model that
+- **v1.38.0** (2026-12-22) — New tool `request_query`. A small model that
   cannot answer a question now queues it, once, and tells the user. The server
   stores the question, with secrets and personal data removed, in
   `query_requests.json`. It answers a repeat of the same question with its
@@ -918,9 +918,10 @@ model sends the question and may add a service, the tools it tried, the failed
 KQL and the error. The server first looks for a visible saved query that fits
 and names it if one does. Otherwise it queues the question and replies that
 the answer is not available yet. Asking the same question again returns its
-state instead of a second request. The store removes secrets and personal data
-from the text before it writes the file. No reply repeats the question. The server accepts at most 20 new requests an hour
-(`BERSERK_MCP_REQUESTS_PER_HOUR`). A request that fails blocks the same question
+state instead of a second request. The same question about another `service` is
+a new request. The store removes secrets and personal data
+from the text before it writes the file. No reply repeats the question. The server accepts 20 new requests an hour by
+default, and never more than 1000 (`BERSERK_MCP_REQUESTS_PER_HOUR`). A request that fails blocks the same question
 for one hour (`BERSERK_MCP_REQUEST_NEGATIVE_TTL_HOURS`). This release only
 queues requests. A later release adds the author pass that writes the query.
 

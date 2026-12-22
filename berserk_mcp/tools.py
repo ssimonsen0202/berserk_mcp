@@ -473,7 +473,8 @@ _ANNOTATIONS = {
     "save_query": _WRITE_LOCAL,
     "list_saved": _READ_LOCAL,
     "request_discovery": _WRITE_LOCAL,
-    "request_query": _WRITE_LOCAL,
+    # A failed question queues again after the negative-cache period.
+    "request_query": {**_WRITE_LOCAL, "idempotentHint": False},
     "discovery_status": _READ_LOCAL,
     "detect_new_sources": _WRITE_EXTERNAL,
     "generate_parser": _WRITE_EXTERNAL,
