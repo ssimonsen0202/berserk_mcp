@@ -185,6 +185,7 @@ class MockRouteTest(unittest.TestCase):
     # One prompt per _MOCK_ROUTES entry, in table order, with the tool the original
     # if/elif chain returned. The mock is the CI gate's baseline, so every entry is pinned.
     ROUTE_CASES = [
+        ("nothing fits, queue the question for me", "request_query"),
         ("search the exact phrase timeout", "search"),
         ("show me logs for the auth service", "logs_for_service"),
         ("forecast disk usage", "forecast_capacity"),
