@@ -38,7 +38,7 @@ ranking, or maximizing query volume.
 
 Claude Code emits OTel spans to the `default` table with `resource['service.name'] == 'claude-code'`.
 Key attributes:
-- `claude.type` — span type (e.g. `assistant`, `tool_use`, `tool_result`)
+- `claude.type` — row type. Tool calls are on `assistant` rows, tool errors on `user` rows; skip `api-request-blob` rows, which repeat both
 - `claude.message_role` — `user` / `assistant`
 - `claude.message_model` — model name used
 - `claude.tool_names` — comma-separated list of tools called
