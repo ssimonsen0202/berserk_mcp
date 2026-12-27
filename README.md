@@ -42,10 +42,14 @@ LLM answer [Berserk](https://bzrk.dev) observability questions. The LLM
 
 ## Release history
 
-Current version: **1.38.0**. This is a bullet-point overview, most recent
+Current version: **1.38.1**. This is a bullet-point overview, most recent
 first — full detail for each notable release lives in
 [`docs/releases/`](docs/releases/).
 
+- **v1.38.1** (2026-12-27) — Claude Code tools count only transcript rows, which
+  corrects inflated calls and errors. The loop check compares each call's
+  real input, token burn adds cached tokens, and a price list that can't be
+  read gives a clear error.
 - **v1.38.0** (2026-12-22) — New tool `request_query`. A small model that
   cannot answer a question now queues it, once, and tells the user. The server
   stores the question, with secrets and personal data removed, in
@@ -841,9 +845,9 @@ Claude-Code-specific.
 A read-only analytics layer for the `claude` lane (v1.12.0; see
 [release notes](docs/releases/v1.12.0.md)):
 
-- `claude_loop_check` groups tool calls by session. It reports the repetition ratio, the top repeated call, the error-retry count, and a verdict: `healthy`, `some-repetition`, or `likely-looping`.
+- `claude_loop_check` groups tool calls by session. Two calls are the same when the tool and the start of its input (1,000 characters) match. It reports the repetition ratio, the top repeated call, the error-retry count, and a verdict: `healthy`, `some-repetition`, or `likely-looping`.
 - `claude_model_fit` maps model names to a coarse tier (`frontier`, `mid`, `cheap`). It compares that tier to a complexity proxy built from tool count, errors, duration, and loop signals.
-- `claude_token_burn` uses `claude.tokens_input` and `claude.tokens_output` when present. When they are absent, it falls back per session to `body characters / 4`. It computes burn per distinct tool plus inferred file target, and highlights top-decile burn. Every result labels its source as exact or estimated.
+- `claude_token_burn` uses `claude.tokens_input` and `claude.tokens_output` when present. When they are absent, it falls back per session to `body characters / 4`. `tokens` includes cached tokens, shown as `cache_write` and `cache_read`; `fresh` is input plus output. It computes burn per distinct tool plus inferred file target, and highlights top-decile burn. Every result labels its source as exact or estimated.
 - `--agent-report` runs all three checks headlessly. It exits non-zero when a session is likely looping or underpowered, so cron or systemd can pipe the stdout summary to an alert transport. The alert threshold leaves out "high-burn" on its own. That marker is relative: it is a top-decile ranking, so some session always has it:
 
 ```bash

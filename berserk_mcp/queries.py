@@ -29,7 +29,8 @@ def _service_filter(agent):
     agent names fall back to 'claude-code' rather than erroring, matching
     every other tool's default-since-style leniency on optional args."""
     service = _AGENT_SERVICE_NAMES.get(agent, _AGENT_SERVICE_NAMES["claude-code"])
-    return f"{T} | where resource['service.name'] == '{service}'"
+    rows = f" {agent_analytics.TRANSCRIPT_ROWS}" if service == "claude-code" else ""
+    return f"{T} | where resource['service.name'] == '{service}'{rows}"
 
 
 CC = _service_filter("claude-code")

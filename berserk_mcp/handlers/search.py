@@ -301,4 +301,7 @@ def _handle_validated(name, arguments):
     result = _handle_analytics_tools(name, arguments)
     if result is not None:
         return result
-    return _handle_finops_tools(name, arguments)
+    try:
+        return _handle_finops_tools(name, arguments)
+    except ai_finops.PricingCatalogError as exc:
+        return str(exc), True

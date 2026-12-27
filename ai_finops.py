@@ -939,23 +939,31 @@ def _catalog_candidates():
     yield Path(sys.prefix) / "share" / "berserk-mcp" / "pricing_catalog.json"
 
 
+class PricingCatalogError(ValueError):
+    """The price list can't be used. The message is safe to show a caller."""
+
+
 def load_pricing_catalog(path=None):
     candidates = [Path(path)] if path else list(_catalog_candidates())
-    last_error = None
+    failure = None
     for candidate in candidates:
         try:
             safe_candidate = _safe_absolute(candidate, "pricing catalog")
             with open(safe_candidate, encoding="utf-8") as handle:
                 data = json.load(handle)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
-            last_error = exc
+            # A missing file is the least useful reason, so let any other win.
+            if failure is None or isinstance(failure, FileNotFoundError):
+                failure = exc
             continue
         if not isinstance(data, dict) or not isinstance(data.get("models"), list):
-            raise ValueError("pricing catalog must contain a models list")
+            raise PricingCatalogError("pricing catalog must contain a models list")
         if not data.get("catalog_version"):
-            raise ValueError("pricing catalog must contain catalog_version")
+            raise PricingCatalogError("pricing catalog must contain catalog_version")
         return data
-    raise ValueError("unable to load pricing catalog: %s" % (type(last_error).__name__ if last_error else "not found"))
+    raise PricingCatalogError(
+        "unable to load pricing catalog: %s" % (type(failure).__name__ if failure else "not found")
+    )
 
 
 def resolve_model_price(catalog, model, at=None):

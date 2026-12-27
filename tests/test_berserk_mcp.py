@@ -51,10 +51,6 @@ SHIPPED_QUERY_GUARDRAIL_ALLOWLIST = {
     ("sre_ingest_health", "HIGH_CARDINALITY_GROUP"): "Intentional scalar host-name health rollup.",
     ("sre_top_error_messages", "HIGH_CARDINALITY_GROUP"): "Intentional bounded error-signature grouping.",
     ("soc_repeated_errors", "HIGH_CARDINALITY_GROUP"): "Intentional bounded repeated-error grouping.",
-    (
-        "claude_sessions",
-        "MISSING_SELECTIVE_FILTER",
-    ): "The prefiltered claude-code table alias is not recognized by the validator.",
     ("claude_sessions", "HIGH_CARDINALITY_GROUP"): "Intentional scalar session-id rollup.",
     ("claude_tools", "EXPENSIVE_OPERATOR"): "Tool-name inventory requires bounded mv-expand.",
     (
