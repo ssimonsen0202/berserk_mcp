@@ -6,6 +6,7 @@ counting them inflated calls, doubled errors and made healthy sessions look
 like loops.
 """
 
+import re
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -62,6 +63,16 @@ class QueryFilterTests(unittest.TestCase):
         self.assertIn("'assistant'", aa.TRANSCRIPT_ROWS)
         self.assertIn("'user'", aa.TRANSCRIPT_ROWS)
         self.assertNotIn("blob", aa.TRANSCRIPT_ROWS)
+
+    def test_the_call_is_found_with_or_without_spaces(self):
+        pattern = re.search(r"extract\('(.*)', 1,", aa._CALL_KQL).group(1)
+        for row in (
+            '{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}',
+            '{"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}',
+        ):
+            found = re.search(pattern, row)
+            self.assertIsNotNone(found, row)
+            self.assertEqual(aa._call_input(found.group(1)), '{"command": "ls"}')
 
     def test_codex_queries_are_unchanged(self):
         for query in (bm_queries.q_cc_tools("codex"), bm_queries.q_cc_errors("codex")):
@@ -133,6 +144,10 @@ class TokenBurnTests(unittest.TestCase):
         text, _ = aa.claude_token_burn(_events=[self.call()])
         self.assertIn("tokens=3430 (exact)", text)
         self.assertIn("fresh=30, cache_write=400, cache_read=3000", text)
+
+    def test_cached_tokens_count_even_when_fresh_ones_are_missing(self):
+        report = aa.analyze_token_burn_events([event(body="x" * 40, cache_read=3000, cache_create=400)])[0]
+        self.assertEqual((report["token_source"], report["tokens"], report["total_tokens"]), ("estimated", 10, 3410))
 
     def test_an_estimate_has_no_cache_part(self):
         report = aa.analyze_token_burn_events([event(body="x" * 40)])[0]

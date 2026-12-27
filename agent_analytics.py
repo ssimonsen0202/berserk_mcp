@@ -34,7 +34,7 @@ TRANSCRIPT_ROWS = (
 # The start of a tool call's input. The body's own first characters are ids
 # that differ on every row, so they can't show that a call was repeated.
 _CALL_CHARS = 1000
-_CALL_KQL = f"""call=extract('"type":"tool_use".*?"input":(.{{0,{_CALL_CHARS}}})', 1, tostring(body)) """
+_CALL_KQL = f"""call=extract('"type": ?"tool_use".*?"input": ?(.{{0,{_CALL_CHARS}}})', 1, tostring(body)) """
 _LABEL_CHARS = 80
 
 # Path segments that mark "inside a project" for cost attribution; the
@@ -558,7 +558,7 @@ def analyze_token_burn_events(events):
         # on "tokens" meaning fresh input and output, so they stay separate.
         cache_read = sum(_nonnegative_int(ev.get("cache_read")) for ev in billed_events)
         cache_creation = sum(_nonnegative_int(ev.get("cache_create")) for ev in billed_events)
-        total_tokens = token_count + (cache_read + cache_creation if has_exact_usage else 0)
+        total_tokens = token_count + cache_read + cache_creation
         calls = _calls_for_events(session_events)
         distinct_tools = len({c["tool"] for c in calls})
         files_touched = len(_file_targets(session_events))
