@@ -23,6 +23,20 @@ _table = None
 _TOKENS_IN_ATTR = os.environ.get("BERSERK_MCP_TOKENS_IN_ATTR", "claude.tokens_input")
 _TOKENS_OUT_ATTR = os.environ.get("BERSERK_MCP_TOKENS_OUT_ATTR", "claude.tokens_output")
 
+# Claude Code also logs bookkeeping rows, such as "api-request-blob", that
+# repeat the tool names and error flags of real calls. Only transcript rows are
+# counted. Native telemetry has no claude.type, so rows without one are kept.
+TRANSCRIPT_ROWS = (
+    "| where isempty(tostring(attributes['claude.type'])) "
+    "or tostring(attributes['claude.type']) in ('assistant', 'user', 'system')"
+)
+
+# The start of a tool call's input. The body's own first characters are ids
+# that differ on every row, so they can't show that a call was repeated.
+_CALL_CHARS = 1000
+_CALL_KQL = f"""call=extract('"type":"tool_use".*?"input":(.{{0,{_CALL_CHARS}}})', 1, tostring(body)) """
+_LABEL_CHARS = 80
+
 # Path segments that mark "inside a project" for cost attribution; the
 # directory immediately before the first marker is taken as the project name.
 _PROJECT_MARKERS = frozenset(
@@ -69,20 +83,21 @@ def configure(bzrk_search, table, redact=None, fence=None):
 
 def _events_query():
     return (
-        f"{_table} | where resource['service.name'] == 'claude-code' "
+        f"{_table} | where resource['service.name'] == 'claude-code' {TRANSCRIPT_ROWS} "
         f"| project session=tostring(attributes['claude.session_id']), "
         f"ts=timestamp, typ=tostring(attributes['claude.type']), "
         f"model=tostring(attributes['claude.message_model']), "
         f"tools=tostring(attributes['claude.tool_names']), "
         f"err=tostring(attributes['claude.error']), "
-        f"body=substring(tostring(body), 0, 80) "
+        f"body=substring(tostring(body), 0, 80), "
+        f"{_CALL_KQL}"
         f"| take 2000"
     )
 
 
 def _burn_events_query():
     return (
-        f"{_table} | where resource['service.name'] == 'claude-code' "
+        f"{_table} | where resource['service.name'] == 'claude-code' {TRANSCRIPT_ROWS} "
         f"| project session=tostring(attributes['claude.session_id']), "
         f"ts=timestamp, typ=tostring(attributes['claude.type']), "
         f"model=tostring(attributes['claude.message_model']), "
@@ -90,9 +105,12 @@ def _burn_events_query():
         f"file_targets=tostring(attributes['claude.file_targets']), "
         f"err=tostring(attributes['claude.error']), "
         f"body=substring(tostring(body), 0, 2000), "
-        f"body_chars=strlen(tostring(body)) "
+        f"body_chars=strlen(tostring(body)), "
+        f"{_CALL_KQL}"
         f", tokens_in=tostring(attributes['{_TOKENS_IN_ATTR}']) "
         f", tokens_out=tostring(attributes['{_TOKENS_OUT_ATTR}']) "
+        f", cache_read=tostring(attributes['cache_read_tokens']) "
+        f", cache_create=tostring(attributes['cache_creation_tokens']) "
         f", message_id=tostring(attributes['claude.message_id']) "
         f", uuid=tostring(attributes['claude.uuid']) "
         f"| take 2000"
@@ -179,9 +197,12 @@ def _normalize_row(obj):
         "file_targets": str(obj.get("file_targets") or ""),
         "err": str(obj.get("err") or obj.get("error") or "").lower(),
         "body": str(obj.get("body") or ""),
+        "call": _call_input(obj.get("call")),
         "body_chars": _nonnegative_int(obj.get("body_chars")) or len(str(obj.get("body") or "")),
         "tokens_in": _nonnegative_int(tokens_in),
         "tokens_out": _nonnegative_int(tokens_out),
+        "cache_read": _nonnegative_int(obj.get("cache_read")),
+        "cache_create": _nonnegative_int(obj.get("cache_create")),
         "has_token_usage": _valid_token_value(tokens_in) or _valid_token_value(tokens_out),
         "message_id": str(obj.get("message_id") or obj.get("messageId") or ""),
         "uuid": str(obj.get("uuid") or ""),
@@ -254,12 +275,29 @@ def _target(body):
     return compact[:60] if compact else "-"
 
 
+def _call_input(text):
+    """Keep only the input object: the ids and timestamps that follow it in the
+    row would make every call look different. Input too long to be complete is
+    kept as it is."""
+    raw = str(text or "")
+    try:
+        value, _ = json.JSONDecoder().raw_decode(raw)
+    except (ValueError, RecursionError):
+        return raw
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+def _call_label(key):
+    """Redact before shortening, so half a secret can't slip past the patterns."""
+    return _fence(re.sub(r"\s+", " ", _redact(key))[:_LABEL_CHARS])
+
+
 def _calls_for_events(events):
     calls = []
     for ev in events:
         # Compute per-event values once; _target runs a regex sub, so calling
         # it twice per tool (as before) doubled that work for no benefit.
-        target = _target(ev.get("body"))
+        target = ev.get("call") or _target(ev.get("body"))
         err = ev.get("err") == "true"
         ts = ev.get("ts", "")
         for tool in _tool_names(ev.get("tools")):
@@ -362,7 +400,7 @@ def claude_loop_check(since="6h ago", _events=None):
         return "No Claude Code tool-call events found in this window.", False
     lines = ["Claude Code loop check:"]
     for r in reports:
-        # top_repeated_call embeds up to 60 chars of a message body; scrub any
+        # top_repeated_call embeds a tool call's input; scrub any
         # secrets before echoing so this holds regardless of the global filter
         # mode (roadmap A1: "no raw secret-bearing body is echoed"), then mark
         # it as untrusted data -- redaction removes secret-shaped substrings,
@@ -370,7 +408,7 @@ def claude_loop_check(since="6h ago", _events=None):
         # (issue #11 round 2 finding 1). The tool-name prefix ends up inside
         # the fence too, since it's already merged into one string by the
         # time it gets here -- harmless over-fencing, not a gap.
-        top = _fence(_redact(r["top_repeated_call"]))
+        top = _call_label(r["top_repeated_call"])
         sid = _fence(_redact(r["session_id"]))
         lines.append(
             "- {sid}: verdict={verdict}, calls={total_tool_calls}, "
@@ -516,16 +554,24 @@ def analyze_token_burn_events(events):
             _nonnegative_int(ev.get("tokens_in")) + _nonnegative_int(ev.get("tokens_out")) for ev in billed_events
         )
         token_count = exact_tokens if has_exact_usage else int(math.ceil(body_chars / 4.0))
+        # Cached tokens are most of a session's traffic, but quota_status relies
+        # on "tokens" meaning fresh input and output, so they stay separate.
+        cache_read = sum(_nonnegative_int(ev.get("cache_read")) for ev in billed_events)
+        cache_creation = sum(_nonnegative_int(ev.get("cache_create")) for ev in billed_events)
+        total_tokens = token_count + (cache_read + cache_creation if has_exact_usage else 0)
         calls = _calls_for_events(session_events)
         distinct_tools = len({c["tool"] for c in calls})
         files_touched = len(_file_targets(session_events))
         progress_units = distinct_tools + files_touched
-        burn_per_progress = token_count / float(max(1, progress_units))
+        burn_per_progress = total_tokens / float(max(1, progress_units))
         loop_verdict = loop_by_session.get(session, {}).get("verdict", "healthy")
         reports.append(
             {
                 "session_id": session,
                 "tokens": token_count,
+                "cache_read_tokens": cache_read,
+                "cache_creation_tokens": cache_creation,
+                "total_tokens": total_tokens,
                 "token_source": "exact" if has_exact_usage else "estimated",
                 "body_chars": body_chars,
                 "tool_calls": len(calls),
@@ -544,7 +590,7 @@ def analyze_token_burn_events(events):
             reports,
             key=lambda r: (-r["burn_per_progress"], r["session_id"]),
         )
-        high_burn_sessions = {r["session_id"] for r in ranked[:high_burn_count] if r["tokens"] > 0}
+        high_burn_sessions = {r["session_id"] for r in ranked[:high_burn_count] if r["total_tokens"] > 0}
         for report in reports:
             if report["session_id"] in high_burn_sessions:
                 report["verdict"] = (
@@ -570,7 +616,7 @@ def _cost_daily_query():
     # silently collapsing into one bucket — see _collapse_by_message's
     # docstring for why an empty grouping key must never merge rows.
     return (
-        f"{_table} | where resource['service.name'] == 'claude-code' "
+        f"{_table} | where resource['service.name'] == 'claude-code' {TRANSCRIPT_ROWS} "
         f"| extend {_MESSAGE_GROUP_KEY_KQL} "
         f"| extend day=bin(timestamp, 1d), "
         f"model=tostring(attributes['claude.message_model']), "
@@ -595,7 +641,7 @@ def _cost_trend_query():
     only the trend calculation into Berserk's series engine.
     """
     return (
-        f"{_table} | where resource['service.name'] == 'claude-code' "
+        f"{_table} | where resource['service.name'] == 'claude-code' {TRANSCRIPT_ROWS} "
         f"| extend {_MESSAGE_GROUP_KEY_KQL} "
         f"| extend burn=iff(isnotnull(attributes['{_TOKENS_IN_ATTR}']) "
         f"or isnotnull(attributes['{_TOKENS_OUT_ATTR}']), "
@@ -727,7 +773,8 @@ def claude_token_burn(since="6h ago", _events=None):
     for r in reports:
         sid = _fence(_redact(r["session_id"]))
         lines.append(
-            "- {sid}: tokens={tokens} ({token_source}), "
+            "- {sid}: tokens={total_tokens} ({token_source}), "
+            "fresh={tokens}, cache_write={cache_creation_tokens}, cache_read={cache_read_tokens}, "
             "burn_per_progress={burn_per_progress:.1f}, distinct_tools={distinct_tools}, "
             "files_touched={files_touched}, loop={loop_verdict}, verdict={verdict}".format(sid=sid, **r)
         )
@@ -841,7 +888,7 @@ _GAP_SECONDS = 300
 
 def _session_events_query(session_id):
     return (
-        f"{_table} | where resource['service.name'] == 'claude-code' "
+        f"{_table} | where resource['service.name'] == 'claude-code' {TRANSCRIPT_ROWS} "
         f"| where attributes['claude.session_id'] == '{session_id}' "
         f"| project session=tostring(attributes['claude.session_id']), "
         f"ts=timestamp, typ=tostring(attributes['claude.type']), "
@@ -849,7 +896,8 @@ def _session_events_query(session_id):
         f"tools=tostring(attributes['claude.tool_names']), "
         f"err=tostring(attributes['claude.error']), "
         f"body=substring(tostring(body), 0, 2000), "
-        f"body_chars=strlen(tostring(body)) "
+        f"body_chars=strlen(tostring(body)), "
+        f"{_CALL_KQL}"
         f", tokens_in=tostring(attributes['{_TOKENS_IN_ATTR}']) "
         f", tokens_out=tostring(attributes['{_TOKENS_OUT_ATTR}']) "
         f", message_id=tostring(attributes['claude.message_id']) "
@@ -1003,7 +1051,7 @@ def claude_workflow_insights(since="7d ago"):
     if rep["hotspots"]:
         lines.append("Error hotspots (>=2 errors):")
         for h in rep["hotspots"][:5]:
-            lines.append(f"- {_fence(_redact(h['key']))}: {h['errors']}/{h['calls']} failed")
+            lines.append(f"- {_call_label(h['key'])}: {h['errors']}/{h['calls']} failed")
     else:
         lines.append("Error hotspots: none")
     if rep["inefficient"]:
