@@ -18,6 +18,14 @@ import parser_factory
 import time
 
 
+def _run_fixed_query(name, kql, since):
+    if name in bm_tools._SIMPLE_JSON_TOOLS:
+        return bm_runner.bzrk_search_json(kql, since)
+    if name in bm_tools._OWN_METRICS_TOOLS:
+        return bm_runner.bzrk_search_own_metrics(kql, since)
+    return bm_runner.bzrk_search(kql, since)
+
+
 def _handle_call_uncached(name, arguments):
     """Dispatch a tools/call. Returns (text, is_error)."""
     if name.startswith("saved__"):
@@ -53,10 +61,7 @@ def _handle_call_uncached(name, arguments):
         else:
             kql, default_since = bm_tools.SIMPLE[name]
         since = arguments.get("since") or default_since
-        if name in bm_tools._SIMPLE_JSON_TOOLS:
-            out, err = bm_runner.bzrk_search_json(kql, since)
-        else:
-            out, err = bm_runner.bzrk_search(kql, since)
+        out, err = _run_fixed_query(name, kql, since)
         # Fencing (issue #11) is independent of ENVELOPE_ENABLED -- an
         # operator disabling the envelope for byte-identical prior output
         # must not also silently disable untrusted-data marking on the

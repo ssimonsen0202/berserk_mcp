@@ -129,7 +129,7 @@ def _json_records(parsed):
     if isinstance(parsed, list):
         return parsed
     if isinstance(parsed, dict):
-        tables = parsed.get("Tables")
+        tables = parsed.get("Tables", parsed.get("tables"))  # lower case since Berserk 1.1.13
         if isinstance(tables, list) and tables and isinstance(tables[0], dict):
             table = tables[0]
             columns = [c.get("name") for c in (table.get("schema") or {}).get("columns", []) if isinstance(c, dict)]

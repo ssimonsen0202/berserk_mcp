@@ -100,7 +100,7 @@ def _limit_model_output(out, budget, parse_json=True):
     if isinstance(doc, list):
         rows = doc
     elif isinstance(doc, dict):
-        tables = doc.get("Tables")
+        tables = doc.get("Tables", doc.get("tables"))  # lower case since Berserk 1.1.13
         if (
             isinstance(tables, list)
             and tables
