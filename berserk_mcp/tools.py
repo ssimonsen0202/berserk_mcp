@@ -162,6 +162,10 @@ SIMPLE = {
 }
 
 
+# SIMPLE tools that read Berserk's own metrics; see bzrk_search_own_metrics.
+_OWN_METRICS_TOOLS = {"bzrk_query_perf", "sre_ingest_health"}
+
+
 # SIMPLE tools whose fixed query derives output from `body`, even though
 # it's already substring-capped at the KQL level (200-500 chars). Confirmed
 # empirically that the runtime table renderer can still clip those capped

@@ -445,6 +445,13 @@ def _normalize_audit_record(value):
     }
 
 
+def _require_complete(parsed):
+    """Since Berserk 1.1.13 a reply can succeed with parts missing. Rows that
+    were never read must not count as clean ones."""
+    if parsed.get("partial_failures") or ("tables" in parsed and parsed.get("status") != "complete"):
+        raise AuditParseError("incomplete_result")
+
+
 def _json_records(parsed):
     """Extract and validate rows from a whole-document JSON value.
 
@@ -457,7 +464,8 @@ def _json_records(parsed):
     if not isinstance(parsed, dict):
         raise AuditParseError("unsupported_shape")
 
-    tables = parsed.get("Tables")
+    _require_complete(parsed)
+    tables = parsed.get("Tables", parsed.get("tables"))
     if isinstance(tables, list):
         if not tables:
             raise AuditParseError("malformed_tables")

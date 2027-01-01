@@ -318,13 +318,33 @@ def _normalize_since_arg(args):
 _BZRK_TIMEOUT_TEXT_RE = re.compile(r"^bzrk timed out after ", re.IGNORECASE)
 
 
-def bzrk_search(kql, since, extra=None):
+_NO_SYSTEM_DATABASE_RE = re.compile(r"database 'system' not found")
+
+
+def bzrk_search_own_metrics(kql, since):
+    """Run one of the server's own queries on Berserk's own ``bzrk.*`` metrics.
+
+    Newer servers write them to the `system` database (added in 1.1.18). Older
+    rows, and all rows on older servers, are in the default table. Never pass
+    user KQL."""
+    out, is_err = bzrk_search(kql, since, own_metrics=True)
+    if is_err and _NO_SYSTEM_DATABASE_RE.search(str(out or "")):
+        return bzrk_search(kql, since)
+    # Same as bzrk_search: low-level wrapper, fencing belongs at dispatch.
+    return out, is_err  # nosemgrep: unfenced-bzrk-output-reaches-return
+
+
+def bzrk_search(kql, since, extra=None, own_metrics=False):
     """Run a KQL search on the configured profile and time window. `extra` adds
-    trailing CLI flags (e.g. ['--json']) without duplicating the guards."""
+    trailing CLI flags (e.g. ['--json']) without duplicating the guards.
+    `own_metrics` is for bzrk_search_own_metrics only."""
     query = str(kql)
     boundary_error = _kql_boundary.check(query, bm_config.TABLE)
     if boundary_error:
         return boundary_error, True
+    if own_metrics:
+        # Added after the boundary check, which keeps callers inside one table.
+        query = f"union {bm_config.TABLE}, database('system').metrics{query.lstrip()[len(bm_config.TABLE) :]}"
     since = _normalize_since(since)
     if not valid_since(since):
         return (f"invalid 'since' value: {since!r}. Use forms like '15m ago', '1h ago', '2d ago', or 'now'."), True
@@ -384,6 +404,12 @@ def bzrk_search(kql, since, extra=None):
 _JSON_UNSUPPORTED_RE = re.compile(r"(?i)argument\s*['\"]?--json['\"]?(?=.*?(usage:|--help))", re.DOTALL)
 
 
+# Since Berserk 1.1.13 bzrk exits with 0 when parts of the data could not be
+# read, and says so in the reply. These two keys stand outside the rows, and a
+# line break inside a row is escaped, so telemetry cannot imitate them.
+_INCOMPLETE_REPLY_RE = re.compile(r'\A\{\s*"status":\s*"(?!complete")|^  "partial_failures": \[(?!\s*\])', re.MULTILINE)
+
+
 def bzrk_search_json(kql, since):
     """bzrk_search variant that requests --json for robust programmatic parsing
     (the analytics/secret modules parse rows in Python; aligned table output can
@@ -393,6 +419,8 @@ def bzrk_search_json(kql, since):
     out, is_err = bzrk_search(kql, since, extra=["--json"])
     if is_err and _JSON_UNSUPPORTED_RE.search(out or ""):
         return bzrk_search(kql, since)
+    if not is_err and _INCOMPLETE_REPLY_RE.search(out or ""):
+        return "Berserk returned only part of the data, so this result is not used. Try again or narrow 'since'.", True
     # Same as bzrk_search above: low-level wrapper, fencing belongs at dispatch.
     return out, is_err  # nosemgrep: unfenced-bzrk-output-reaches-return
 

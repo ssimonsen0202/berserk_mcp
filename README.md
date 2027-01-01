@@ -42,10 +42,13 @@ LLM answer [Berserk](https://bzrk.dev) observability questions. The LLM
 
 ## Release history
 
-Current version: **1.38.1**. This is a bullet-point overview, most recent
+Current version: **1.38.2**. This is a bullet-point overview, most recent
 first — full detail for each notable release lives in
 [`docs/releases/`](docs/releases/).
 
+- **v1.38.2** (2026-12-31) — Ready for Berserk 1.7. It reads the new `bzrk`
+  reply format and finds Berserk's own metrics in the `system` database.
+  Incomplete replies are now errors.
 - **v1.38.1** (2026-12-27) — Claude Code tools count only transcript rows, which
   corrects inflated calls and errors. The loop check compares each call's
   real input, token burn adds cached tokens, and a price list that can't be

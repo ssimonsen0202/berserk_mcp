@@ -85,7 +85,7 @@ def _json_table_rows(raw):
     if not isinstance(parsed, dict):
         return None
     rows = []
-    for table in parsed.get("Tables") or []:
+    for table in parsed.get("Tables", parsed.get("tables")) or []:
         schema = table.get("schema") or {}
         names = [str(c.get("name", "")) for c in schema.get("columns") or []]
         for row in table.get("rows") or []:

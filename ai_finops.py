@@ -219,7 +219,7 @@ def _json_records(value):
         return [row for row in value if isinstance(row, dict)]
     if not isinstance(value, dict):
         return []
-    tables = value.get("Tables")
+    tables = value.get("Tables", value.get("tables"))  # lower case since Berserk 1.1.13
     if isinstance(tables, list) and tables and isinstance(tables[0], dict):
         table = tables[0]
         columns = [
